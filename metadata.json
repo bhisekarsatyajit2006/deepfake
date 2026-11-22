@@ -1,0 +1,6 @@
+{
+  "name": "Deepfake Detection for Digital Forensics: Identifying Manipulated Media and Preserving Evidence",
+  "description": "Comprehensive digital forensics workstation for detecting manipulated audio/video, verifying against reference media, maintaining cryptographic chain-of-custody evidence, and investigating deepfake crime typologies with legal admissibility standards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
