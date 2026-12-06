@@ -37,9 +37,14 @@ export function locateFaceInCanvas(
   const step = Math.max(3, Math.floor(Math.min(regW, regH) / 60));
   const numBins = 24;
   const binHeight = regH / numBins;
+  const numXBins = 24;
+  const xBinW = regW / numXBins;
   const skinCountByBin = new Float32Array(numBins);
   const skinSumXByBin = new Float64Array(numBins);
   const skinSumSqXByBin = new Float64Array(numBins);
+  const gridCounts = new Float32Array(numBins * numXBins);
+  const skinPtsX: number[] = [];
+  const skinPtsBin: number[] = [];
   let totalSkinCount = 0;
 
   for (let y = 0; y < regH; y += step) {
@@ -51,18 +56,28 @@ export function locateFaceInCanvas(
       const g = data[idx + 1];
       const b = data[idx + 2];
 
-      // Fast Fitzpatrick skin-tone detection in normalized RGB / YCbCr locus (I through VI)
+      // Fast Fitzpatrick skin-tone detection in normalized YCbCr + RGB locus (I through VI)
       const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
       const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-      const isSkin =
-        (cb >= 75 && cb <= 135 && cr >= 130 && cr <= 180) ||
-        (r > 42 && g > 24 && b > 15 && r >= g && r >= b && Math.abs(r - g) > 5);
+      const yCbCrSkin = cb >= 75 && cb <= 135 && cr >= 130 && cr <= 180;
+      const rgbSkin =
+        r > 42 &&
+        g > 24 &&
+        b > 15 &&
+        r > g &&
+        r > b &&
+        r - g >= 6 &&
+        r - g >= (g - b) * 0.35;
 
-      if (isSkin) {
+      if (yCbCrSkin && rgbSkin) {
         const px = regX + x;
         skinCountByBin[binIdx]++;
         skinSumXByBin[binIdx] += px;
         skinSumSqXByBin[binIdx] += px * px;
+        const xb = Math.min(numXBins - 1, Math.floor(x / xBinW));
+        gridCounts[binIdx * numXBins + xb]++;
+        skinPtsX.push(px);
+        skinPtsBin.push(binIdx);
         totalSkinCount++;
       }
     }
@@ -124,12 +139,50 @@ export function locateFaceInCanvas(
   }
 
   // Compute centroid of head cluster directly in O(1)
-  const centerX = sumX / headPixelsCount;
+  let centerX = sumX / headPixelsCount;
   const centerY = regY + (bestBin + 0.5) * binHeight;
 
   // Compute horizontal spread for proportional bounding box
-  const varX = Math.max(100, (sumSqX / headPixelsCount) - (centerX * centerX));
-  const stdX = Math.sqrt(varX);
+  let varX = Math.max(100, (sumSqX / headPixelsCount) - (centerX * centerX));
+  let stdX = Math.sqrt(varX);
+
+  // If horizontal spread is wide (e.g. warm background objects in wide portraits), tighten around primary facial cluster
+  if (stdX > regW * 0.24) {
+    const colCounts = new Float32Array(numXBins);
+    for (let xb = 0; xb < numXBins; xb++) {
+      for (let b = bStart; b <= bEnd; b++) {
+        colCounts[xb] += gridCounts[b * numXBins + xb];
+      }
+    }
+    let bestXB = 0;
+    let maxXC = -1;
+    for (let xb = 0; xb < numXBins; xb++) {
+      const prev = xb > 0 ? colCounts[xb - 1] * 0.6 : 0;
+      const next = xb < numXBins - 1 ? colCounts[xb + 1] * 0.6 : 0;
+      const score = prev + colCounts[xb] + next;
+      if (score > maxXC) {
+        maxXC = score;
+        bestXB = xb;
+      }
+    }
+    const peakX = regX + (bestXB + 0.5) * xBinW;
+    const radius = Math.max(regW * 0.18, regH * 0.22);
+    let localCount = 0;
+    let localSumX = 0;
+    let localSumSqX = 0;
+    for (let i = 0; i < skinPtsX.length; i++) {
+      if (skinPtsBin[i] >= bStart && skinPtsBin[i] <= bEnd && Math.abs(skinPtsX[i] - peakX) <= radius) {
+        localCount++;
+        localSumX += skinPtsX[i];
+        localSumSqX += skinPtsX[i] * skinPtsX[i];
+      }
+    }
+    if (localCount >= 15) {
+      centerX = localSumX / localCount;
+      varX = Math.max(100, (localSumSqX / localCount) - (centerX * centerX));
+      stdX = Math.sqrt(varX);
+    }
+  }
 
   // Proportional box size (aspect ratio ~ 1.25, centered on eyes/nose)
   let boxW = Math.max(regW * 0.25, Math.min(regW * 0.65, Math.round(stdX * 2.8)));
@@ -1566,42 +1619,92 @@ export function detectCollageOrSplit(canvas: HTMLCanvasElement): {
   let splitX = Math.round(width / 2);
   let hasSeamDivider = false;
   let seamConfidence = 0;
+  let hasStepEdgeSeam = false;
+  let stepEdgeX = splitX;
+  let stepEdgeConfidence = 0;
 
   try {
-    // Scan middle columns between 44% and 56% for a vertical divider (white line, black line, or high-contrast border)
-    const minX = Math.floor(width * 0.44);
-    const maxX = Math.ceil(width * 0.56);
+    // Scan middle columns between 42% and 58% for:
+    // 1) Explicit vertical divider line (white, black, or uniform solid border column)
+    // 2) Crisp borderless step-edge seam (two independent photos joined at 0px gap)
+    const minX = Math.max(4, Math.floor(width * 0.42));
+    const maxX = Math.min(width - 5, Math.ceil(width * 0.58));
     const stepY = Math.max(1, Math.floor(height / 100));
 
     let bestDividerX = Math.round(width / 2);
     let highestDividerScore = 0;
+    let bestStepScore = 0;
+
+    // Pre-fetch the center band [minX - 3 .. maxX + 3] in a single getImageData call for speed
+    const bandStart = Math.max(0, minX - 3);
+    const bandWidth = Math.min(width - bandStart, maxX - bandStart + 4);
+    const bandData = ctx.getImageData(bandStart, 0, bandWidth, height).data;
+
+    const getPixel = (px: number, py: number) => {
+      const idx = (py * bandWidth + (px - bandStart)) * 4;
+      return [bandData[idx], bandData[idx + 1], bandData[idx + 2]];
+    };
 
     for (let x = minX; x <= maxX; x++) {
       let whiteCount = 0;
       let blackCount = 0;
       let totalSampled = 0;
+      let jumpRows = 0;
+      let midJumpRows = 0;
+      let midSampled = 0;
+      let crossSum = 0;
+      let intraSum = 0;
 
-      const colData = ctx.getImageData(x, 0, 1, height).data;
+      // Sample median-like reference pixel at 25% height to detect uniform colored borders (e.g., gray/blue bar)
+      const refY = Math.floor(height * 0.25);
+      const [refR, refG, refB] = getPixel(x, refY);
+      let uniformCount = 0;
+
       for (let y = 0; y < height; y += stepY) {
-        const idx = y * 4;
-        const r = colData[idx];
-        const g = colData[idx + 1];
-        const b = colData[idx + 2];
+        const [r, g, b] = getPixel(x, y);
         totalSampled++;
+        const isMidRow = y >= height * 0.25 && y <= height * 0.75;
+        if (isMidRow) midSampled++;
 
-        // Solid white vertical divider (e.g. test.jpg has a thin white divider in the center)
         if (r > 215 && g > 215 && b > 215) {
           whiteCount++;
         } else if (r < 30 && g < 30 && b < 30) {
           blackCount++;
         }
+
+        if (Math.abs(r - refR) + Math.abs(g - refG) + Math.abs(b - refB) <= 36) {
+          uniformCount++;
+        }
+
+        const [l2r, l2g, l2b] = getPixel(x - 3, y);
+        const [l1r, l1g, l1b] = getPixel(x - 1, y);
+        const [r1r, r1g, r1b] = getPixel(x + 1, y);
+        const [r2r, r2g, r2b] = getPixel(x + 3, y);
+
+        const cross = (Math.abs(l1r - r1r) + Math.abs(l1g - r1g) + Math.abs(l1b - r1b)) / 3;
+        const intraL = (Math.abs(l2r - l1r) + Math.abs(l2g - l1g) + Math.abs(l2b - l1b)) / 3;
+        const intraR = (Math.abs(r1r - r2r) + Math.abs(r1g - r2g) + Math.abs(r1b - r2b)) / 3;
+
+        crossSum += cross;
+        intraSum += (intraL + intraR) / 2;
+
+        if (cross > 14 && cross > intraL + intraR + 6) {
+          jumpRows++;
+          if (isMidRow) midJumpRows++;
+        }
       }
 
       const whiteRatio = whiteCount / totalSampled;
       const blackRatio = blackCount / totalSampled;
+      const uniformRatio = uniformCount / totalSampled;
+      const rowJumpFrac = jumpRows / totalSampled;
+      const midJumpFrac = midSampled > 0 ? midJumpRows / midSampled : 0;
+      const avgCross = crossSum / totalSampled;
+      const avgIntra = Math.max(1, intraSum / totalSampled);
+      const jumpRatio = avgCross / avgIntra;
 
-      if (whiteRatio > 0.60 || blackRatio > 0.60) {
-        const score = Math.max(whiteRatio, blackRatio);
+      if (whiteRatio > 0.60 || blackRatio > 0.60 || (uniformRatio > 0.78 && avgCross > 10)) {
+        const score = Math.max(whiteRatio, blackRatio, uniformRatio * 0.95);
         if (score > highestDividerScore) {
           highestDividerScore = score;
           bestDividerX = x;
@@ -1609,10 +1712,22 @@ export function detectCollageOrSplit(canvas: HTMLCanvasElement): {
           seamConfidence = Math.round(score * 100);
         }
       }
+
+      if (rowJumpFrac >= 0.52 && midJumpFrac >= 0.45 && jumpRatio >= 4.5) {
+        const stepScore = rowJumpFrac * Math.min(jumpRatio, 20);
+        if (stepScore > bestStepScore) {
+          bestStepScore = stepScore;
+          stepEdgeX = x;
+          hasStepEdgeSeam = true;
+          stepEdgeConfidence = Math.min(98, Math.round(70 + rowJumpFrac * 30));
+        }
+      }
     }
 
     if (hasSeamDivider) {
       splitX = bestDividerX;
+    } else if (hasStepEdgeSeam) {
+      splitX = stepEdgeX;
     }
   } catch {
     // Canvas context error fallback
@@ -1628,7 +1743,7 @@ export function detectCollageOrSplit(canvas: HTMLCanvasElement): {
   const leftHasFace = Boolean(leftFace.faceDetected);
   const rightHasFace = Boolean(rightFace.faceDetected);
 
-  // Criteria 1: White/dark seam divider line detected AND at least one half has a verified face
+  // Criteria 1: White/dark/solid seam divider line detected AND at least one half has a verified face
   if (hasSeamDivider && (leftHasFace || rightHasFace)) {
     return {
       isCollage: true,
@@ -1640,14 +1755,16 @@ export function detectCollageOrSplit(canvas: HTMLCanvasElement): {
     };
   }
 
-  // Criteria 2: Verified distinct faces in BOTH halves, large horizontal separation, and wide landscape ratio
-  if (leftHasFace && rightHasFace && aspectRatio >= 1.35) {
-    const faceDistance = Math.abs(rightFace.x - leftFace.x);
-    if (faceDistance > width * 0.35) {
+  // Criteria 2: Borderless edge-to-edge vertical seam discontinuity + distinct faces in BOTH halves
+  if (hasStepEdgeSeam && leftHasFace && rightHasFace && aspectRatio >= 1.15) {
+    const leftCenterX = leftFace.x + leftFace.width / 2;
+    const rightCenterX = rightFace.x + rightFace.width / 2;
+    const faceDistance = Math.abs(rightCenterX - leftCenterX);
+    if (faceDistance > width * 0.30) {
       return {
         isCollage: true,
         splitX,
-        confidence: 90,
+        confidence: Math.max(88, stepEdgeConfidence),
         splitType: 'dual_face',
         leftBbox: leftFace,
         rightBbox: rightFace
