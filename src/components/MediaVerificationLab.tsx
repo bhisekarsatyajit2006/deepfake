@@ -773,7 +773,7 @@ Standard Operating Procedure compliant with ISO/IEC 27037:2012
                     ref={suspectVideoRef}
                     key={activeSuspectSrc}
                     src={activeSuspectSrc}
-                    className="w-full h-full object-cover"
+                    className={`w-full h-full object-cover ${isCustomPair ? '' : 'invisible'}`}
                     muted
                     playsInline
                     onTimeUpdate={handleTimeUpdate}
@@ -786,7 +786,7 @@ Standard Operating Procedure compliant with ISO/IEC 27037:2012
                     key={activeSuspectSrc}
                     src={activeSuspectSrc}
                     alt="Suspect Specimen"
-                    className="w-full h-full object-contain"
+                    className={`w-full h-full object-contain ${isCustomPair ? '' : 'invisible'}`}
                     onLoad={() => executeDifferentialAnalysis()}
                   />
                 )}
@@ -842,7 +842,7 @@ Standard Operating Procedure compliant with ISO/IEC 27037:2012
                     ref={referenceVideoRef}
                     key={activeReferenceSrc}
                     src={activeReferenceSrc}
-                    className="w-full h-full object-cover"
+                    className={`w-full h-full object-cover ${isCustomPair ? '' : 'invisible'}`}
                     muted
                     playsInline
                     loop
@@ -854,7 +854,7 @@ Standard Operating Procedure compliant with ISO/IEC 27037:2012
                     key={activeReferenceSrc}
                     src={activeReferenceSrc}
                     alt="Reference Specimen"
-                    className="w-full h-full object-contain"
+                    className={`w-full h-full object-contain ${isCustomPair ? '' : 'invisible'}`}
                     onLoad={() => executeDifferentialAnalysis()}
                   />
                 )}
