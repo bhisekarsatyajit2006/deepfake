@@ -4,7 +4,7 @@
 
 export type MediaType = 'video' | 'image';
 
-export type PredictionLabel = 'REAL' | 'DEEPFAKE';
+export type PredictionLabel = 'REAL' | 'DEEPFAKE' | 'INCONCLUSIVE';
 
 export type ModelArchId = 'efficientnet-b4' | 'xception' | 'resnet-50';
 
@@ -39,6 +39,7 @@ export interface FrameAnalysis {
   timestampFormatted: string; // e.g. "00:02.40"
   prediction: PredictionLabel;
   confidence: number; // 0 to 100 percentage
+  realnessScore?: number; // subjective, uncalibrated Gemini score from 0 to 100
   fakeScore: number; // 0 to 1
   realScore: number; // 0 to 1
   faceDetected: boolean;
@@ -112,6 +113,8 @@ export interface DetectionResult {
   fakeFramesCount: number;
   fakeFramesPercentage: number;
   selectedModel: ModelArchId;
+  predictionSource?: 'gemini';
+  predictionModel?: string;
   analyzedFrames: FrameAnalysis[];
   executionTimeMs: number;
   samplingInterval: number; // e.g. every 10 frames

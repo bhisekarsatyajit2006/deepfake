@@ -48,11 +48,21 @@ export const ResultsDisplay: React.FC<ResultsDisplayProps> = ({
     result.collageComparison ? 'collage' : 'technical'
   );
   const isFake = result.overallPrediction === 'DEEPFAKE';
+  const isInconclusive = result.overallPrediction === 'INCONCLUSIVE';
+  const isImage = result.mediaType === 'image';
+  const isGeminiOpinion = result.predictionSource === 'gemini';
+  const realnessScore = result.analyzedFrames[0]?.realnessScore;
+  const isImageRealnessEstimate = isImage && isInconclusive;
+  const hasRealnessScore = typeof realnessScore === 'number';
   const modelInfo = MODEL_BENCHMARKS.find((m) => m.id === result.selectedModel) || MODEL_BENCHMARKS[0];
 
   const handleDownloadReport = () => {
     const reportText = `========================================================================
-SENTINEL-DF FORENSIC VERIFICATION AUDIT REPORT (NIST/DARPA MEDIFOR COMPLIANT)
+${isImage
+  ? isGeminiOpinion
+    ? 'GEMINI IMAGE ESTIMATE SUMMARY (NOT A FORENSIC VERDICT)'
+    : 'IMAGE REVIEW SUMMARY (NO VERDICT)'
+  : 'MEDIA REVIEW SUMMARY (NOT A FORENSIC VERDICT)'}
 Generated: ${new Date().toISOString()}
 Session Checksum: ${result.sha256Checksum || 'sha256:7f4c811c9dc59a1b8e03d45c82'}
 ========================================================================
@@ -61,33 +71,36 @@ Session Checksum: ${result.sha256Checksum || 'sha256:7f4c811c9dc59a1b8e03d45c82'
 Filename: ${result.fileName}
 Container / Media Type: ${result.mediaType.toUpperCase()}
 Calculated File Size: ${result.fileSizeFormatted}
-Frame Rate / Codec: ${result.codecInfo || 'H.264 / 29.97 FPS (YUV420p)'}
-Sampling Rate: Every ${result.samplingInterval}th frame
-Inference Core: ${modelInfo.name} (${modelInfo.architecture})
-Model Resolution: ${modelInfo.inputResolution}
+Frame Rate / Codec: ${isImage ? 'N/A (still image)' : result.codecInfo || 'Not reported'}
+Sampling Rate: ${isImage ? 'N/A (still image)' : `Every ${result.samplingInterval}th frame`}
+Inference Core: ${isImage ? isGeminiOpinion ? `Gemini (${result.predictionModel || 'vision model'}), uncalibrated visual estimate` : 'No Gemini estimate available' : `${modelInfo.name} (${modelInfo.architecture})`}
+Model Resolution: ${isImage ? 'N/A' : modelInfo.inputResolution}
 
 ------------------------------------------------------------------------
 ${result.mediaType === 'video' ? 'VIDEO ANALYSIS RESULT' : 'IMAGE ANALYSIS RESULT'}
 ------------------------------------------------------------------------
-Overall Prediction: ${result.overallPrediction}
-Model Confidence: ${result.modelConfidence.toFixed(1)}%
+${isImageRealnessEstimate
+  ? `Gemini realness estimate: ${hasRealnessScore ? `${realnessScore.toFixed(1)}% REAL (uncalibrated)` : 'Unavailable'}`
+  : `Overall Prediction: ${result.overallPrediction}`}
+${isImageRealnessEstimate
+  ? `Gemini realness score (uncalibrated): ${hasRealnessScore ? `${realnessScore.toFixed(1)}%` : 'Unavailable'}`
+  : `${isGeminiOpinion ? 'Gemini confidence (uncalibrated)' : 'Model confidence'}: ${isInconclusive ? 'N/A' : `${result.modelConfidence.toFixed(1)}%`}`}
 Frames Analyzed: ${result.framesAnalyzed}
-REAL Frames: ${result.realFramesCount} (${result.realFramesPercentage.toFixed(1)}%)
-DEEPFAKE Frames: ${result.fakeFramesCount} (${result.fakeFramesPercentage.toFixed(1)}%)
+REAL Frames: ${isImage || isInconclusive ? 'N/A' : `${result.realFramesCount} (${result.realFramesPercentage.toFixed(1)}%)`}
+DEEPFAKE Frames: ${isImage || isInconclusive ? 'N/A' : `${result.fakeFramesCount} (${result.fakeFramesPercentage.toFixed(1)}%)`}
 
-2. 6-STAGE MULTI-MODAL FORENSIC PIPELINE BREAKDOWN:
-[Stage 1] Facial Landmark & Skin Locus Extraction: PASSED (Fitzpatrick YCbCr bounds validated)
-[Stage 2] Sensor Grain & Micro-Texture Consistency: ${isFake ? 'ANOMALY DETECTED (Diffusion over-smoothing / pore deficit)' : 'AUTHENTIC (Optical sensor grain & natural pores confirmed)'}
-[Stage 3] Boundary Seam & Face-Swap Perimeter: ${isFake ? 'CRITICAL SEAM (Color temperature clash or blending halo)' : 'UNIFIED (Organic biological lighting transition)'}
-[Stage 4] 2D Frequency Domain & Fourier Lattice: ${isFake ? 'PERIODIC LATTICE (Transposed convolution resonance detected)' : 'CLEAN (Smooth continuous exponential radial decay)'}
-[Stage 5] Corneal Specular Reflection Geometry: ${isFake ? 'ASYMMETRIC (Discordant ocular reflections / deformed pupil)' : 'CORRELATED (Physical ambient corneal glints confirmed)'}
-[Stage 6] Temporal Keyframe Consensus & Provenance: ${result.overallPrediction} (${result.modelConfidence.toFixed(1)}% Confidence across ${result.framesAnalyzed} keyframes)
+2. ${isImage ? 'IMAGE REVIEW LIMITATIONS' : 'VIDEO REVIEW LIMITATIONS'}:
+[This prototype does not contain a trained and validated deepfake detector.]
+[A Gemini visual opinion or realness score is uncalibrated and cannot prove authenticity or manipulation.]
+[Provenance markers and visual cues are not a forensic finding.]
 
-3. COMPUTER-VISION FORENSIC INSIGHTS:
+3. REVIEW NOTES:
 ${result.forensicInsights ? result.forensicInsights.map((ins, i) => `[${i + 1}] ${ins}`).join('\n') : 'N/A'}
 
-4. FRAME AUDIT LEDGER (FIRST 50 SEQUENCES):
-${result.analyzedFrames
+4. ${isImage ? 'IMAGE REVIEW DETAILS' : 'FRAME REVIEW DETAILS'}:
+${isImage
+  ? 'No validated frame-level forensic metrics are produced for a still image.'
+  : result.analyzedFrames
   .slice(0, 50)
   .map(
     (f) =>
@@ -98,8 +111,7 @@ ${result.analyzedFrames.length > 50 ? `...[${result.analyzedFrames.length - 50} 
 
 ========================================================================
 CHAIN OF CUSTODY CERTIFICATE:
-Verified by actor-isolated zero-leakage benchmark models (FaceForensics++ c23 & Celeb-DF v2).
-Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 900000)}
+No chain-of-custody certificate, authenticity finding, or digital signature is issued by this prototype.
 ========================================================================`;
 
     const blob = new Blob([reportText], { type: 'text/plain;charset=utf-8' });
@@ -167,21 +179,29 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
           {/* Primary Forensic Verdict Banner */}
           <div
             className={`rounded-2xl border p-6 sm:p-7 transition-all ${
-              isFake
-                ? 'bg-rose-950/40 border-rose-800/80 shadow-[0_0_30px_rgba(244,63,94,0.15)]'
-                : 'bg-emerald-950/40 border-emerald-800/80 shadow-[0_0_30px_rgba(16,185,129,0.15)]'
+              isImageRealnessEstimate
+                ? 'bg-sky-950/30 border-sky-800/70'
+                : isInconclusive
+                ? 'bg-amber-950/30 border-amber-800/70'
+                : isFake
+                  ? 'bg-rose-950/40 border-rose-800/80 shadow-[0_0_30px_rgba(244,63,94,0.15)]'
+                  : 'bg-emerald-950/40 border-emerald-800/80 shadow-[0_0_30px_rgba(16,185,129,0.15)]'
             }`}
           >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="flex items-start gap-4">
             <div
               className={`w-16 h-16 rounded-2xl flex items-center justify-center flex-shrink-0 shadow-lg ${
-                isFake
-                  ? 'bg-rose-600 text-white shadow-rose-950/50'
-                  : 'bg-emerald-600 text-white shadow-emerald-950/50'
+                isImageRealnessEstimate
+                  ? 'bg-sky-700 text-white'
+                  : isInconclusive
+                  ? 'bg-amber-700 text-white'
+                  : isFake
+                    ? 'bg-rose-600 text-white shadow-rose-950/50'
+                    : 'bg-emerald-600 text-white shadow-emerald-950/50'
               }`}
             >
-              {isFake ? (
+              {isImageRealnessEstimate ? <Activity className="w-9 h-9" /> : isInconclusive ? <Info className="w-9 h-9" /> : isFake ? (
                 <ShieldAlert className="w-9 h-9 animate-pulse" />
               ) : (
                 <ShieldCheck className="w-9 h-9" />
@@ -203,26 +223,66 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
               <div className="flex flex-wrap items-baseline gap-3">
                 <h2
                   className={`text-3xl sm:text-4xl font-black font-mono tracking-tight ${
-                    isFake ? 'text-rose-400' : 'text-emerald-400'
+                    isImageRealnessEstimate
+                      ? 'text-sky-300'
+                      : isInconclusive
+                        ? 'text-amber-300'
+                        : isFake
+                          ? 'text-rose-400'
+                          : 'text-emerald-400'
                   }`}
                 >
-                  {result.overallPrediction}
+                  {isImageRealnessEstimate
+                    ? hasRealnessScore
+                      ? `${realnessScore.toFixed(1)}% REAL`
+                      : 'REALNESS SCORE UNAVAILABLE'
+                    : result.overallPrediction}
                 </h2>
                 <span
                   className={`px-3 py-1 rounded-full text-xs font-mono font-bold uppercase tracking-wider ${
-                    isFake
-                      ? 'bg-rose-950 text-rose-300 border border-rose-700'
-                      : 'bg-emerald-950 text-emerald-300 border border-emerald-700'
+                    isImageRealnessEstimate
+                      ? 'bg-sky-950 text-sky-200 border border-sky-800'
+                      : isInconclusive
+                      ? 'bg-amber-950 text-amber-200 border border-amber-800'
+                      : isImage && isGeminiOpinion
+                        ? 'bg-sky-950 text-sky-200 border border-sky-800'
+                        : isImage
+                          ? 'bg-amber-950 text-amber-200 border border-amber-800'
+                        : isFake
+                          ? 'bg-rose-950 text-rose-300 border border-rose-700'
+                          : 'bg-emerald-950 text-emerald-300 border border-emerald-700'
                   }`}
                 >
-                  {isFake ? 'AI-GENERATED / MANIPULATED' : 'AUTHENTIC / PRISTINE CAPTURE'}
+                  {isImageRealnessEstimate
+                    ? hasRealnessScore
+                      ? 'GEMINI REALNESS SCORE · UNCALIBRATED'
+                      : 'REALNESS SCORE UNAVAILABLE'
+                    : isInconclusive
+                    ? 'INCONCLUSIVE · NO VERDICT'
+                    : isImage && isGeminiOpinion
+                      ? 'GEMINI OPINION · NOT VALIDATED'
+                      : isImage
+                        ? 'PROTOTYPE OUTPUT · NOT VALIDATED'
+                      : isFake
+                        ? 'AI-GENERATED / MANIPULATED'
+                        : 'AUTHENTIC / PRISTINE CAPTURE'}
                 </span>
               </div>
 
               <p className="mt-2 text-xs sm:text-sm text-neutral-300 max-w-xl leading-relaxed">
-                {isFake
-                  ? 'High-confidence artificial synthesis detected. Systematic facial boundary feathering, spectral high-frequency lattice noise, and irregular ocular blinking cadence observed across sequence frames.'
-                  : 'Natural biological skin texture, coherent temporal landmark trajectories, organic optical corneal reflections, and rhythmic photoplethysmography verified across sequence frames.'}
+                {isImageRealnessEstimate
+                  ? hasRealnessScore
+                    ? `Gemini's subjective visual realness score is ${realnessScore.toFixed(1)}%. It is not a calibrated probability or authentication.`
+                    : 'Gemini did not return a realness score. Check the API error in the review notes.'
+                  : isInconclusive
+                  ? 'Gemini did not return a confident opinion. No trained, validated image detector is loaded; this photo is not classified as real or fake.'
+                  : isImage && isGeminiOpinion
+                    ? `Gemini's uncalibrated visual opinion is ${result.overallPrediction}. It may be wrong and does not prove authenticity or manipulation.`
+                    : isImage
+                      ? 'This prototype image result is not produced by a trained, validated detector.'
+                    : isFake
+                      ? 'The prototype produced a deepfake opinion. It is not a validated forensic detector.'
+                      : 'The prototype produced a real opinion. It is not a validated forensic detector.'}
               </p>
             </div>
           </div>
@@ -231,34 +291,70 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
           <div className="bg-neutral-900 rounded-xl p-5 border border-neutral-800 shadow-lg flex flex-col justify-center min-w-[240px] font-mono">
             <div className="flex items-center justify-between text-xs text-neutral-400 mb-1">
               <span className="font-bold uppercase tracking-wider text-neutral-300">
-                Model Confidence
+                {isImageRealnessEstimate
+                  ? 'Gemini realness score (uncalibrated)'
+                  : isImage && isGeminiOpinion
+                  ? 'Gemini confidence (uncalibrated)'
+                  : isImage
+                    ? 'Prototype confidence'
+                    : 'Model Confidence'}
               </span>
               <Activity className="w-3.5 h-3.5 text-neutral-400" />
             </div>
             <div className="flex items-baseline gap-1">
               <span
                 className={`text-4xl font-black ${
-                  isFake ? 'text-rose-400' : 'text-emerald-400'
+                  isImageRealnessEstimate
+                    ? 'text-sky-300'
+                    : isInconclusive
+                      ? 'text-amber-300'
+                      : isFake
+                        ? 'text-rose-400'
+                        : 'text-emerald-400'
                 }`}
               >
-                {result.modelConfidence.toFixed(1)}%
+                {isImageRealnessEstimate
+                  ? hasRealnessScore
+                    ? `${realnessScore.toFixed(1)}%`
+                    : 'Unavailable'
+                  : isInconclusive
+                    ? 'N/A'
+                    : `${result.modelConfidence.toFixed(1)}%`}
               </span>
             </div>
             <div className="mt-2 w-full bg-neutral-950 h-2 rounded-full overflow-hidden border border-neutral-800">
               <div
-                className={`h-full rounded-full ${isFake ? 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.6)]' : 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]'}`}
-                style={{ width: `${Math.min(100, result.modelConfidence)}%` }}
+                className={`h-full rounded-full ${
+                  isImageRealnessEstimate
+                    ? 'bg-sky-500'
+                    : isInconclusive
+                      ? 'bg-amber-500'
+                      : isFake
+                        ? 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.6)]'
+                        : 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]'
+                }`}
+                style={{
+                  width: `${isImageRealnessEstimate
+                    ? hasRealnessScore ? Math.min(100, realnessScore) : 0
+                    : isInconclusive ? 0 : Math.min(100, result.modelConfidence)}%`
+                }}
               />
             </div>
             <span className="text-[11px] text-neutral-500 mt-2">
-              Evaluated with {modelInfo.name.split(' (')[0]}
+              {isImageRealnessEstimate
+                ? hasRealnessScore
+                  ? `Subjective visual score · ${result.predictionModel || 'Gemini'}`
+                  : 'No score returned'
+                : isGeminiOpinion
+                ? `Subjective Gemini estimate${result.predictionModel ? ` · ${result.predictionModel}` : ''}`
+                : `Evaluated with ${modelInfo.name.split(' (')[0]}`}
             </span>
           </div>
         </div>
       </div>
 
       {/* Dynamic Sensitivity & Architecture Fine-Tuning Bar */}
-      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 sm:p-5 font-mono shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4">
+      {result.mediaType === 'video' && <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 sm:p-5 font-mono shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
             <Sliders className="w-4 h-4 text-rose-400" />
@@ -333,7 +429,7 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
             </select>
           </div>
         </div>
-      </div>
+      </div>}
 
       {/* EXACT USER-REQUESTED OUTPUT FORMAT BLOCK */}
       <div className="bg-neutral-900 text-white rounded-2xl p-6 sm:p-7 border border-neutral-800 shadow-xl font-mono">
@@ -345,7 +441,11 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
             </h3>
           </div>
           <span className="text-xs text-neutral-500 font-mono">
-            Standard Output Stream [NIST Standard]
+            {isImage
+              ? isGeminiOpinion
+                ? 'GEMINI REALNESS SCORE · UNCALIBRATED'
+                : 'NO GEMINI ESTIMATE · NOT VALIDATED'
+              : 'VIDEO PROTOTYPE OUTPUT · NOT VALIDATED'}
           </span>
         </div>
 
@@ -353,23 +453,41 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-6">
           <div>
             <div className="text-xs text-neutral-500 uppercase tracking-wider mb-1 font-bold">
-              Overall Prediction
+              {isImageRealnessEstimate ? 'Gemini Realness Estimate' : 'Overall Prediction'}
             </div>
             <div
               className={`text-2xl sm:text-3xl font-black ${
-                isFake ? 'text-rose-400' : 'text-emerald-400'
+                isImageRealnessEstimate
+                  ? 'text-sky-300'
+                  : isInconclusive
+                    ? 'text-amber-300'
+                    : isFake
+                      ? 'text-rose-400'
+                      : 'text-emerald-400'
               }`}
             >
-              {result.overallPrediction}
+              {isImageRealnessEstimate
+                ? hasRealnessScore
+                  ? `${realnessScore.toFixed(1)}% REAL`
+                  : 'Unavailable'
+                : result.overallPrediction}
             </div>
           </div>
 
           <div>
             <div className="text-xs text-neutral-500 uppercase tracking-wider mb-1 font-bold">
-              Model Confidence
+              {isImageRealnessEstimate
+                ? 'Score Meaning'
+                : isImage
+                  ? 'Gemini Confidence (Uncalibrated)'
+                  : 'Model Confidence'}
             </div>
-            <div className="text-2xl sm:text-3xl font-black text-white">
-              {result.modelConfidence.toFixed(1)}%
+            <div className={`text-2xl sm:text-3xl font-black ${isImageRealnessEstimate ? 'text-white' : ''}`}>
+              {isImageRealnessEstimate
+                ? 'Uncalibrated'
+                : isInconclusive
+                  ? 'N/A'
+                  : `${result.modelConfidence.toFixed(1)}%`}
             </div>
           </div>
 
@@ -387,8 +505,16 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
               Real / Fake Split
             </div>
             <div className="text-sm font-semibold text-neutral-200 mt-1">
-              <span className="text-emerald-400 font-bold">{result.realFramesPercentage.toFixed(0)}% Real</span> &bull;{' '}
-              <span className="text-rose-400 font-bold">{result.fakeFramesPercentage.toFixed(0)}% Fake</span>
+              {isImage
+                ? 'N/A — a still image has no frame consensus'
+                : isInconclusive
+                  ? 'N/A — no opinion returned'
+                  : (
+                    <>
+                      <span className="text-emerald-400 font-bold">{result.realFramesPercentage.toFixed(0)}% Real</span> &bull;{' '}
+                      <span className="text-rose-400 font-bold">{result.fakeFramesPercentage.toFixed(0)}% Fake</span>
+                    </>
+                  )}
             </div>
           </div>
         </div>
@@ -472,7 +598,7 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
       )}
 
       {/* 6-Stage Forensic Verification Pipeline Audit Matrix */}
-      <div className="bg-neutral-900 rounded-2xl border border-neutral-800 p-6 shadow-xl font-mono">
+      {result.mediaType === 'video' && <div className="bg-neutral-900 rounded-2xl border border-neutral-800 p-6 shadow-xl font-mono">
         <div className="flex items-center justify-between border-b border-neutral-800 pb-4 mb-5">
           <div className="flex items-center gap-2.5">
             <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
@@ -635,14 +761,14 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
             </div>
           </div>
         </div>
-      </div>
+      </div>}
 
       {/* Multi-Modal Audio & Lighting Forensics Clue Inspector */}
-      <AudioVisualForensicsPanel
+      {result.mediaType === 'video' && <AudioVisualForensicsPanel
         audioClues={result.audioForensics}
         lightingClues={result.lightingForensics}
         isFake={isFake}
-      />
+      />}
 
       {/* Forensic Findings & Model Insights */}
       {result.forensicInsights && result.forensicInsights.length > 0 && (
@@ -650,7 +776,11 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
           <div className="flex items-center gap-2 mb-3">
             <Info className="w-4 h-4 text-rose-400" />
             <h3 className="text-xs font-bold text-white uppercase tracking-wider">
-              COMPUTER-VISION FORENSIC AUDIT EVIDENCE
+              {isImage
+                ? isGeminiOpinion
+                  ? 'GEMINI REALNESS SCORE & LIMITATIONS'
+                  : 'IMAGE REVIEW LIMITATIONS'
+                : 'VIDEO REVIEW NOTES'}
             </h3>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -659,7 +789,7 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
                 key={idx}
                 className="p-3.5 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-neutral-300 flex items-start gap-2.5"
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-rose-500 mt-1.5 flex-shrink-0" />
+                <span className={`w-1.5 h-1.5 rounded-full mt-1.5 flex-shrink-0 ${isImage ? 'bg-amber-400' : 'bg-rose-500'}`} />
                 <span className="leading-relaxed">{insight}</span>
               </div>
             ))}
@@ -683,12 +813,13 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
             className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors flex items-center gap-2 shadow-lg shadow-rose-950/40 cursor-pointer"
           >
             <Layers className="w-4 h-4" />
-            <span>Inspect All {result.framesAnalyzed} Extracted Frames</span>
+            <span>{isImage ? 'Inspect Image Region' : `Inspect All ${result.framesAnalyzed} Extracted Frames`}</span>
           </button>
         </div>
 
         {/* Cross-Evaluation Switcher */}
         <div className="flex items-center gap-2">
+          {result.mediaType === 'video' && <>
           <span className="text-xs text-neutral-400 font-bold hidden sm:inline">
             Cross-Validate:
           </span>
@@ -703,6 +834,7 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
               </option>
             ))}
           </select>
+          </>}
 
           {onOpenEvidenceLocker && (
             <button
@@ -720,7 +852,7 @@ Digital Signature: SEC-VERIFIED-AUTH-DF-${Math.floor(100000 + Math.random() * 90
             className="px-4 py-2.5 rounded-xl border border-neutral-700 bg-neutral-800 hover:bg-neutral-700 text-white text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            <span>{downloadSuccess ? 'Downloaded!' : 'Export Chain-of-Custody'}</span>
+            <span>{downloadSuccess ? 'Downloaded!' : isImage ? 'Export Summary' : 'Export Review Summary'}</span>
           </button>
         </div>
       </div>

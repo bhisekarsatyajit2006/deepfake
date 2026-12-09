@@ -112,9 +112,9 @@ export const UploadSection: React.FC<UploadSectionProps> = ({
               EVIDENCE INTAKE WORKBENCH
             </h1>
             <p className="text-neutral-400 text-xs sm:text-sm leading-relaxed">
-              Accepts suspicious digital recordings or images. Samples frames at uniform intervals, executes
-              facial localization and bounding box isolation, normalizes tensors, and feeds sequence frames through fine-tuned
-              PyTorch transfer networks to detect manipulation artifacts and synthesis seams.
+              Still images are sent to Gemini for a subjective visual estimate; this project has no trained,
+              validated deepfake detector. Gemini's realness score is subjective and uncalibrated; failed reviews may have no score.
+              Do not upload a photo unless you are comfortable sending it to Gemini.
             </p>
           </div>
 
@@ -125,7 +125,7 @@ export const UploadSection: React.FC<UploadSectionProps> = ({
             </div>
             <div className="flex justify-between text-neutral-300">
               <span>Pipeline:</span>
-              <span className="text-emerald-400 font-semibold">OpenCV + PyTorch</span>
+              <span className="text-emerald-400 font-semibold">Gemini realness score · uncalibrated</span>
             </div>
             <div className="flex justify-between text-neutral-300">
               <span>Resolution:</span>
@@ -143,7 +143,7 @@ export const UploadSection: React.FC<UploadSectionProps> = ({
           <div>
             <label className="block text-neutral-400 font-semibold mb-1.5 flex items-center gap-1.5">
               <Cpu className="w-3.5 h-3.5 text-sky-400" />
-              Transfer Learning Architecture
+              Architecture Preset (Weights Not Loaded)
             </label>
             <select
               value={selectedModel}
@@ -153,7 +153,7 @@ export const UploadSection: React.FC<UploadSectionProps> = ({
             >
               {MODEL_BENCHMARKS.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {m.name} ({m.accuracy}% Acc &bull; {m.inputResolution})
+                  {m.name.split(' (')[0]} (reference only)
                 </option>
               ))}
             </select>

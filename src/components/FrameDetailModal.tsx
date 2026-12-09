@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { FrameAnalysis } from '../types';
+import { FrameAnalysis, MediaType, PredictionLabel } from '../types';
 import {
   X,
   ChevronLeft,
@@ -19,6 +19,8 @@ import {
 interface FrameDetailModalProps {
   frame: FrameAnalysis;
   allFrames: FrameAnalysis[];
+  mediaType: MediaType;
+  isGeminiOpinion?: boolean;
   onClose: () => void;
   onNavigate: (frame: FrameAnalysis) => void;
 }
@@ -26,19 +28,26 @@ interface FrameDetailModalProps {
 export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
   frame,
   allFrames,
+  mediaType,
+  isGeminiOpinion = false,
   onClose,
   onNavigate
 }) => {
   const [viewMode, setViewMode] = useState<'crop' | 'heatmap' | 'fft' | 'mesh' | 'raw'>('crop');
   const [isAuditing, setIsAuditing] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
   const [auditResult, setAuditResult] = useState<{
-    prediction?: string;
+    prediction?: PredictionLabel;
     confidence?: number;
+    realnessScore?: number;
     detectedArtifacts?: string[];
     summary?: string;
   } | null>(null);
 
   const isFake = frame.prediction === 'DEEPFAKE';
+  const isInconclusive = frame.prediction === 'INCONCLUSIVE';
+  const isImage = mediaType === 'image';
+  const isImageAuditEstimate = isImage && auditResult?.prediction === 'INCONCLUSIVE';
 
   const currentIndex = allFrames.findIndex((f) => f.frameIndex === frame.frameIndex);
   const prevFrame = currentIndex > 0 ? allFrames[currentIndex - 1] : null;
@@ -47,10 +56,15 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
   // Reset audit result when navigating between frames
   useEffect(() => {
     setAuditResult(null);
+    setAuditError(null);
   }, [frame.frameIndex]);
 
   const handleRunAiAudit = async () => {
     setIsAuditing(true);
+    setAuditError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 30_000);
+
     try {
       const res = await fetch('/api/forensic-inspect', {
         method: 'POST',
@@ -59,16 +73,57 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
           imageBase64: frame.faceCropUrl,
           fullFrameBase64: frame.frameDataUrl,
           modelName: 'EfficientNet-B4',
-          mediaType: 'isolated_video_frame'
-        })
+          mediaType: isImage ? 'image' : 'isolated_video_frame'
+        }),
+        signal: controller.signal
       });
-      if (res.ok) {
-        const data = await res.json();
-        setAuditResult(data);
+      const data: unknown = await res.json().catch(() => null);
+      if (!res.ok) {
+        const message =
+          typeof data === 'object' &&
+          data !== null &&
+          'error' in data &&
+          typeof data.error === 'string'
+            ? data.error
+            : `Gemini request failed (HTTP ${res.status}).`;
+        setAuditError(message);
+      } else if (
+        typeof data === 'object' &&
+        data !== null &&
+        'prediction' in data &&
+        (data.prediction === 'REAL' ||
+          data.prediction === 'DEEPFAKE' ||
+          data.prediction === 'INCONCLUSIVE')
+      ) {
+        setAuditResult({
+          prediction: data.prediction,
+          confidence: 'confidence' in data && typeof data.confidence === 'number' ? data.confidence : undefined,
+          realnessScore:
+            'realnessScore' in data &&
+            typeof data.realnessScore === 'number' &&
+            Number.isFinite(data.realnessScore) &&
+            data.realnessScore >= 0 &&
+            data.realnessScore <= 100
+              ? data.realnessScore
+              : undefined,
+          detectedArtifacts:
+            'detectedArtifacts' in data && Array.isArray(data.detectedArtifacts)
+              ? data.detectedArtifacts.filter((artifact: unknown): artifact is string => typeof artifact === 'string')
+              : undefined,
+          summary: 'summary' in data && typeof data.summary === 'string' ? data.summary : undefined
+        });
+      } else {
+        setAuditError('Gemini returned an unsupported opinion.');
       }
     } catch (err) {
-      console.error('Frame audit error:', err);
+      console.error('Gemini frame review failed:', err);
+      setAuditError(
+        controller.signal.aborted
+          ? 'Gemini frame review timed out after 30 seconds.'
+          : 'Could not reach Gemini. Check the server and API key.'
+      );
     } finally {
+      window.clearTimeout(timeoutId);
       setIsAuditing(false);
     }
   };
@@ -96,15 +151,28 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
           <div className="flex items-center gap-3">
             <span
               className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${
-                isFake
-                  ? 'bg-rose-950 text-rose-300 border border-rose-700'
-                  : 'bg-emerald-950 text-emerald-300 border border-emerald-700'
+                isImage && isInconclusive
+                  ? 'bg-sky-950 text-sky-200 border border-sky-800'
+                  : isInconclusive
+                  ? 'bg-amber-950 text-amber-200 border border-amber-800'
+                  : isFake
+                    ? 'bg-rose-950 text-rose-300 border border-rose-700'
+                    : 'bg-emerald-950 text-emerald-300 border border-emerald-700'
               }`}
             >
-              {frame.prediction} ({frame.confidence}%)
+              {isImage && isInconclusive
+                ? typeof frame.realnessScore === 'number'
+                  ? `REALNESS ESTIMATE: ${frame.realnessScore.toFixed(1)}%`
+                  : 'REALNESS ESTIMATE UNAVAILABLE'
+                : isImage && isGeminiOpinion
+                  ? `GEMINI OPINION: ${frame.prediction}`
+                  : frame.prediction}
+              {!isInconclusive && ` (${frame.confidence}%${isImage ? ', uncalibrated' : ''})`}
             </span>
             <span className="text-xs text-neutral-400">
-              SEQUENCE FRAME #{frame.frameIndex.toString().padStart(3, '0')} &bull; TIMECODE: {frame.timestampFormatted}
+              {isImage
+                ? 'STILL IMAGE REVIEW'
+                : `SEQUENCE FRAME #${frame.frameIndex.toString().padStart(3, '0')} · TIMECODE: ${frame.timestampFormatted}`}
             </span>
           </div>
 
@@ -151,7 +219,7 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
                 <span>Face ROI (224x224)</span>
               </button>
 
-              <button
+              {mediaType === 'video' && <button
                 onClick={() => setViewMode('heatmap')}
                 className={`px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 ${
                   viewMode === 'heatmap'
@@ -161,9 +229,9 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
               >
                 <Flame className="w-3.5 h-3.5 text-rose-500" />
                 <span>Grad-CAM</span>
-              </button>
+              </button>}
 
-              <button
+              {mediaType === 'video' && <button
                 onClick={() => setViewMode('fft')}
                 className={`px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 ${
                   viewMode === 'fft'
@@ -173,9 +241,9 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
               >
                 <Activity className="w-3.5 h-3.5 text-sky-400" />
                 <span>2D FFT Spectrum</span>
-              </button>
+              </button>}
 
-              <button
+              {mediaType === 'video' && <button
                 onClick={() => setViewMode('mesh')}
                 className={`px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 ${
                   viewMode === 'mesh'
@@ -185,7 +253,7 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
               >
                 <Crosshair className="w-3.5 h-3.5 text-emerald-400" />
                 <span>68-Pt Mesh</span>
-              </button>
+              </button>}
 
               <button
                 onClick={() => setViewMode('raw')}
@@ -240,9 +308,11 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
                 {frame.boundingBox && (
                   <div
                     className={`absolute border-2 pointer-events-none ${
-                      isFake
-                        ? 'border-rose-500 bg-rose-500/15 shadow-[0_0_15px_rgba(244,63,94,0.4)]'
-                        : 'border-emerald-500 bg-emerald-500/15 shadow-[0_0_15px_rgba(16,185,129,0.4)]'
+                      isImage
+                        ? 'border-amber-400 bg-amber-400/10'
+                        : isFake
+                          ? 'border-rose-500 bg-rose-500/15 shadow-[0_0_15px_rgba(244,63,94,0.4)]'
+                          : 'border-emerald-500 bg-emerald-500/15 shadow-[0_0_15px_rgba(16,185,129,0.4)]'
                     }`}
                     style={{
                       left: `${(frame.boundingBox.x / 640) * 100}%`,
@@ -252,7 +322,7 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
                     }}
                   >
                     <span className="absolute -top-5 left-0 px-1 py-0.2 rounded bg-neutral-900 text-white font-mono text-[9px]">
-                      FACE 01 [{frame.prediction}]
+                      {isImage ? 'FACE REGION' : `FACE 01 [${frame.prediction}]`}
                     </span>
                   </div>
                 )}
@@ -261,7 +331,7 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
           </div>
 
           {/* Forensic Metrics Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {!isImage && <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-3.5 rounded-xl bg-neutral-950 border border-neutral-800">
               <span className="text-[11px] text-neutral-400 block mb-1">
                 Boundary Seam Discontinuity
@@ -321,10 +391,10 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
                 />
               </div>
             </div>
-          </div>
+          </div>}
 
           {/* On-Demand Multimodal AI Frame Audit */}
-          <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 space-y-3">
+          {!isImage && <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider">
@@ -356,19 +426,33 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
               </button>
             </div>
 
+            {auditError && (
+              <p role="alert" className="text-xs text-amber-300 bg-amber-950/40 p-3 rounded-lg border border-amber-800/60">
+                {auditError}
+              </p>
+            )}
+
             {auditResult && (
               <div className="mt-3 pt-3 border-t border-neutral-800 space-y-2.5">
                 <div className="flex items-center gap-2">
                   <span
                     className={`px-2.5 py-0.5 rounded text-[11px] font-bold uppercase ${
-                      auditResult.prediction === 'DEEPFAKE'
-                        ? 'bg-rose-950 text-rose-300 border border-rose-800'
-                        : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                      isImageAuditEstimate
+                        ? 'bg-sky-950 text-sky-200 border border-sky-800'
+                        : auditResult.prediction === 'INCONCLUSIVE'
+                        ? 'bg-amber-950 text-amber-200 border border-amber-800'
+                        : auditResult.prediction === 'DEEPFAKE'
+                          ? 'bg-rose-950 text-rose-300 border border-rose-800'
+                          : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
                     }`}
                   >
-                    AI Verdict: {auditResult.prediction || 'AUDITED'}
+                    {isImageAuditEstimate
+                      ? typeof auditResult.realnessScore === 'number'
+                        ? `Gemini realness score: ${auditResult.realnessScore.toFixed(1)}% (uncalibrated)`
+                        : 'Gemini realness score unavailable'
+                      : `Gemini opinion (not validated): ${auditResult.prediction}`}
                   </span>
-                  {typeof auditResult.confidence === 'number' && (
+                  {!isImageAuditEstimate && typeof auditResult.confidence === 'number' && (
                     <span className="text-xs text-neutral-300">
                       Confidence: {auditResult.confidence.toFixed(1)}%
                     </span>
@@ -400,7 +484,7 @@ export const FrameDetailModal: React.FC<FrameDetailModalProps> = ({
                 )}
               </div>
             )}
-          </div>
+          </div>}
         </div>
       </div>
     </div>

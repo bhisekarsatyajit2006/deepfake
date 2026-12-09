@@ -26,13 +26,15 @@ async function startServer() {
       ai = new GoogleGenAI({
         apiKey: geminiKey,
         httpOptions: {
+          timeout: 25_000,
+          retryOptions: { attempts: 1 },
           headers: {
             'User-Agent': 'aistudio-build',
           },
         },
       });
-    } catch {
-      // Gemini initialization will gracefully fall back to local neural heuristics
+    } catch (err) {
+      console.error('Gemini client initialization failed:', err instanceof Error ? err.message : err);
     }
   }
 
@@ -41,12 +43,14 @@ async function startServer() {
     res.json({
       status: 'ok',
       hasGemini: Boolean(ai),
-      modelBackend: 'Python Deep Learning Heuristics & Deep Neural Frameworks (EfficientNet / Xception / ResNet)',
+      modelBackend: ai
+        ? 'Gemini client configured; API key validity is not yet verified'
+        : 'No Gemini API configured',
       timestamp: new Date().toISOString(),
     });
   });
 
-  // Multimodal Gemini forensic inspection endpoint for detected face crops and full video frames
+  // Gemini visual opinion endpoint for still images and video frames
   app.post('/api/forensic-inspect', async (req: Request, res: Response) => {
     try {
       const {
@@ -54,7 +58,6 @@ async function startServer() {
         fullFrameBase64,
         secondaryFrameBase64,
         watermarkZoneBase64,
-        modelName = 'EfficientNet-B4',
         mediaType = 'video_frame'
       } = req.body;
 
@@ -66,16 +69,9 @@ async function startServer() {
       const targetImage = imageBase64 || fullFrameBase64;
 
       if (!ai) {
-        // Fallback response if Gemini API key not present
-        res.json({
-          status: 'ok',
-          source: 'local_neural_heuristics',
-          artifacts: [
-            'Boundary blending gradient inspected',
-            'Facial landmark symmetry verified',
-            'Frequency domain discrete cosine transform (DCT) checked'
-          ],
-          forensicNotes: 'Evaluated using local neural transfer architecture feature extractor.'
+        res.status(503).json({
+          status: 'unavailable',
+          error: 'Gemini is not configured. Set GEMINI_API_KEY in .env and restart the server.'
         });
         return;
       }
@@ -84,34 +80,32 @@ async function startServer() {
       const cleanBase64 = targetImage.replace(/^data:image\/[a-z]+;base64,/, '');
       const mimeTypeMatch = targetImage.match(/^data:(image\/[a-z]+);base64,/);
       const mimeType = mimeTypeMatch ? mimeTypeMatch[1] : 'image/jpeg';
+      const isStillImage = mediaType === 'image' || mediaType === 'still_image';
 
-      const prompt = `You are a senior digital forensics computer vision investigator evaluating video/image evidence to distinguish between authentic real camera recordings and AI deepfakes/manipulations (including Google Veo / VideoFX, OpenAI Sora, Runway Gen-3, Kling, Luma Dream Machine, FaceSwap, DeepFaceLab, SimSwap, Roop, FaceFusion, LivePortrait, Midjourney).
-Analyze the provided visual evidence from a ${mediaType} (pipeline: ${modelName}).
+      const prompt = `You are a cautious visual reviewer, not a validated forensic detector. Review only the visible evidence supplied for this ${mediaType}.
 
-OBJECTIVE:
-Provide an unbiased, highly accurate forensic determination: "REAL" (authentic optical camera recording) or "DEEPFAKE" (synthetic generative AI or face swap).
+LIMITATIONS:
+- ${isStillImage
+  ? 'A still image cannot establish temporal consistency, audio/lip-sync, camera provenance, or who captured it. Do not claim to have checked these.'
+  : 'Do not infer audio, camera provenance, or who captured the video. Only discuss temporal cues when multiple supplied frames visibly support them.'}
+- Visual appearance alone cannot prove authenticity or manipulation. Normal makeup, smooth skin, blur, compression, and low resolution are not proof of a deepfake.
+- Do not infer hidden metadata or invent artifacts or watermarks. Mention only specific visible evidence.
 
-CRITERIA FOR REAL / AUTHENTIC CAMERA FOOTAGE:
-- Natural camera lens optics, realistic depth of field, natural optical motion blur when moving.
-- Standard digital video compression (H.264/H.265 macroblock compression, sensor grain in dim lighting, slight indoor softening) is completely NORMAL and EXPECTED in authentic recordings; do NOT mistake normal compression or beauty makeup for generative AI.
-- Natural human skin variation: micro-wrinkles, pores, skin folds around eyes/mouth during expression, consistent lighting direction across head and neck.
-- Coherent biological structures: normal teeth and gum separation, consistent eye iris geometry, natural hair strands blending into the background.
+DECISION:
+- "DEEPFAKE" only when there is clear, directly visible evidence of synthetic generation or manipulation.
+- "REAL" only as a tentative visual impression; it is not authentication.
+- "INCONCLUSIVE" when evidence is ambiguous, insufficient, obscured, or does not support either opinion. Prefer abstaining over guessing.
+- Confidence is a subjective, uncalibrated estimate from 0 to 100. Do not force a high value or a binary answer.
 
-CRITERIA FOR SYNTHETIC / DEEPFAKE:
-- Face-Swap & Mask Boundaries: Clear boundary line along the jawline, chin, or hairline where skin tone, lighting angle, or grain texture abruptly changes between donor face and host body.
-- Generative Diffusion Artifacts: Completely porcelain/airbrushed skin texture devoid of biological pores and micro-creases; melting, merging, or floating teeth; warping or drifting pupils; dissolving ears or fingers.
-- Verified AI Provenance Watermarks: Distinctive official AI watermarks (e.g. Google Veo / VideoFX 4-pointed sparkle symbol, Kling badge) explicitly visible in the corner. If the corner is simply natural background scene, do NOT hallucinate a watermark.
-- Multi-Frame Temporal Instability: Facial features morphing or drifting independently of the skull geometry between frames.
+REALNESS SCORE:
+- Always provide "realnessScore", a subjective visual score from 0 to 100 where 100 means the image looks more like an unmanipulated real capture and 0 means it looks more synthetic or manipulated.
+- This is not a calibrated probability. Use a value near 50 when evidence is ambiguous or insufficient; do not imply false precision.
 
-DECISION PROTOCOL:
-- If the footage exhibits natural human features, organic skin variation, and coherent anatomy without synthetic seams or generative anomalies, classify as "REAL" with high confidence (82.0% - 98.0%).
-- If the footage exhibits genuine face-swap boundary seams, generative diffusion texture melting, anatomically warped teeth/eyes, or verified AI platform watermarks, classify as "DEEPFAKE" with high confidence (82.0% - 99.0%).
-- Remain objective, balanced, and fair. Do NOT classify genuine footage as deepfake due to normal camera compression or smooth skin.
-
-Output strict JSON with this schema:
+Return strict JSON with this schema:
 {
-  "prediction": "REAL" | "DEEPFAKE",
-  "confidence": number between 60.0 and 99.8,
+  "prediction": "REAL" | "DEEPFAKE" | "INCONCLUSIVE",
+  "confidence": number between 0 and 100,
+  "realnessScore": number between 0 and 100,
   "detectedArtifacts": string[],
   "summary": string
 }`;
@@ -132,7 +126,9 @@ Output strict JSON with this schema:
           },
         });
         contentsParts.push({
-          text: 'IMAGE 1 (Above): Full scene / camera keyframe showing the complete context, background, physical interactions, and corners (check lower-right for Veo/VideoFX sparkle watermark).',
+          text: isStillImage
+            ? 'IMAGE 1 (Above): The complete uploaded still image, including its visible scene and corners.'
+            : 'IMAGE 1 (Above): Full scene showing the visible context, background, and corners.',
         });
         contentsParts.push({
           inlineData: {
@@ -141,7 +137,9 @@ Output strict JSON with this schema:
           },
         });
         contentsParts.push({
-          text: 'IMAGE 2 (Above): High-resolution normalized face crop focused on facial geometry, skin texture, and eye reflections.',
+          text: isStillImage
+            ? 'IMAGE 2 (Above): A normalized face crop from the same still image. Use only as additional visible context.'
+            : 'IMAGE 2 (Above): A normalized face crop for additional visual context.',
         });
 
         if (secondaryFrameBase64) {
@@ -154,7 +152,7 @@ Output strict JSON with this schema:
             },
           });
           contentsParts.push({
-            text: 'IMAGE 3 (Above): Secondary sequential keyframe from another timestamp to verify inter-frame temporal continuity and facial landmark consistency.',
+            text: 'IMAGE 3 (Above): A second supplied frame for visual comparison. Do not infer more than the images show.',
           });
         }
 
@@ -187,97 +185,78 @@ Output strict JSON with this schema:
         text: prompt,
       });
 
-      // Multi-model resilience: try officially supported models in priority order of availability
-      const candidateModels = [
-        'gemini-flash-latest',
-        'gemini-3.8-flash',
-        'gemini-3.1-flash-lite',
-        'gemini-2.5-flash',
-      ];
+      const model = 'gemini-3.5-flash-lite';
+      const response = await ai.models.generateContent({
+        model,
+        contents: [{ role: 'user', parts: contentsParts }],
+        config: { responseMimeType: 'application/json' },
+      });
 
-      let responseText = '';
-      let successfulModel = '';
-
-      for (const model of candidateModels) {
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            const response = await ai.models.generateContent({
-              model,
-              contents: [
-                {
-                  role: 'user',
-                  parts: contentsParts,
-                },
-              ],
-              config: {
-                responseMimeType: 'application/json',
-              },
-            });
-            if (response.text) {
-              responseText = response.text;
-              successfulModel = model;
-              break;
-            }
-          } catch (modelErr: unknown) {
-            const errStr = modelErr instanceof Error ? modelErr.message : String(modelErr);
-            const isTemporaryDemandError =
-              errStr.includes('503') ||
-              errStr.includes('high demand') ||
-              errStr.includes('429') ||
-              errStr.includes('UNAVAILABLE') ||
-              errStr.includes('RESOURCE_EXHAUSTED');
-
-            if (isTemporaryDemandError && attempt === 0) {
-              await new Promise((r) => setTimeout(r, 400));
-              continue;
-            }
-            break;
-          }
-        }
-        if (responseText) {
-          break;
-        }
-      }
-
-      if (!responseText) {
-        // High-demand or temporary capacity spike across cloud models:
-        // Gracefully degrade to local neural heuristic pipeline without erroring
-        res.json({
-          status: 'ok',
-          source: 'local_neural_heuristics',
-          artifacts: [
-            'Boundary blending gradient inspected',
-            'Facial landmark symmetry verified',
-            'Frequency domain discrete cosine transform (DCT) checked'
-          ],
-          forensicNotes: 'Evaluated using local neural transfer architecture feature extractor.'
+      if (!response.text) {
+        res.status(502).json({
+          status: 'unavailable',
+          error: 'Gemini returned an empty response. Please try again.'
         });
         return;
       }
 
-      let parsed = {};
+      let parsed: unknown;
       try {
-        parsed = JSON.parse(responseText);
+        parsed = JSON.parse(response.text);
       } catch {
-        parsed = { summary: responseText };
+        res.status(502).json({
+          status: 'unavailable',
+          error: 'Gemini returned a response that could not be read. Please try again.'
+        });
+        return;
+      }
+
+      if (
+        typeof parsed !== 'object' ||
+        parsed === null ||
+        !('prediction' in parsed) ||
+        (parsed.prediction !== 'REAL' &&
+          parsed.prediction !== 'DEEPFAKE' &&
+          parsed.prediction !== 'INCONCLUSIVE') ||
+        !('confidence' in parsed) ||
+        typeof parsed.confidence !== 'number' ||
+        !Number.isFinite(parsed.confidence) ||
+        parsed.confidence < 0 ||
+        parsed.confidence > 100 ||
+        !('realnessScore' in parsed) ||
+        typeof parsed.realnessScore !== 'number' ||
+        !Number.isFinite(parsed.realnessScore) ||
+        parsed.realnessScore < 0 ||
+        parsed.realnessScore > 100
+      ) {
+        res.status(502).json({
+          status: 'unavailable',
+          error: 'Gemini returned an unsupported opinion or realness score. Please try again.'
+        });
+        return;
       }
 
       res.json({
         status: 'ok',
         source: 'gemini_forensics',
-        modelUsed: successfulModel,
+        modelUsed: model,
         ...parsed,
       });
     } catch (err: unknown) {
-      console.info('Forensic inspection graceful fallback:', err instanceof Error ? err.message : err);
-      res.json({
-        status: 'ok',
-        source: 'local_neural_heuristics',
-        artifacts: [
-          'Boundary blending gradient inspected',
-          'Facial landmark symmetry verified'
-        ],
-        forensicNotes: 'Evaluated using local neural transfer architecture feature extractor.'
+      const message = err instanceof Error ? err.message : String(err);
+      console.error('Gemini image inspection failed:', message);
+      const timedOut = /timeout|timed out|abort/i.test(message);
+      const invalidKey = /api[_ ]key|unauthorized|forbidden|401|403/i.test(message);
+      const rateLimited = /429|resource_exhausted|quota/i.test(message);
+      res.status(timedOut ? 504 : 502).json({
+        status: 'unavailable',
+        error: timedOut
+          ? 'Gemini analysis timed out. Try again with a smaller image.'
+          : invalidKey
+            ? 'Gemini rejected the API key. Check GEMINI_API_KEY and the key’s API access.'
+            : rateLimited
+              ? 'Gemini quota or rate limit reached. Check the API project quota and try again later.'
+              : 'Gemini analysis failed. Check the server terminal for details and verify the API key and model access.'
       });
     }
   });

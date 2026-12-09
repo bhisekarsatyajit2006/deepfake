@@ -50,6 +50,7 @@ export default function App() {
   const [currentFrameIndex, setCurrentFrameIndex] = useState(0);
   const [totalTargetFrames, setTotalTargetFrames] = useState(120);
   const [processingStage, setProcessingStage] = useState('');
+  const [processingMediaType, setProcessingMediaType] = useState<MediaType>('video');
   const [previewImageUrl, setPreviewImageUrl] = useState<string | undefined>();
   const [previewCropUrl, setPreviewCropUrl] = useState<string | undefined>();
 
@@ -76,9 +77,15 @@ export default function App() {
   ): Promise<{
     prediction?: PredictionLabel;
     confidence?: number;
+    realnessScore?: number;
     detectedArtifacts?: string[];
     summary?: string;
-  } | null> => {
+    modelUsed?: string;
+    error?: string;
+  }> => {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 30_000);
+
     try {
       const res = await fetch('/api/forensic-inspect', {
         method: 'POST',
@@ -90,22 +97,66 @@ export default function App() {
           watermarkZoneBase64: watermarkZoneUrl,
           modelName,
           mediaType
-        })
+        }),
+        signal: controller.signal
       });
-      if (!res.ok) return null;
-      const data = await res.json();
-      if (data && data.status === 'ok' && data.prediction) {
-        return {
-          prediction: data.prediction as PredictionLabel,
-          confidence: data.confidence,
-          detectedArtifacts: data.detectedArtifacts,
-          summary: data.summary
-        };
+      const data: unknown = await res.json().catch(() => null);
+      if (!res.ok) {
+        const message =
+          typeof data === 'object' &&
+          data !== null &&
+          'error' in data &&
+          typeof data.error === 'string'
+            ? data.error
+            : `Gemini request failed (HTTP ${res.status}).`;
+        return { error: message };
       }
-      return null;
+
+      if (
+        typeof data !== 'object' ||
+        data === null ||
+        !('status' in data) ||
+        data.status !== 'ok' ||
+        !('source' in data) ||
+        data.source !== 'gemini_forensics' ||
+        !('prediction' in data) ||
+        (data.prediction !== 'REAL' &&
+          data.prediction !== 'DEEPFAKE' &&
+          data.prediction !== 'INCONCLUSIVE') ||
+        !('confidence' in data) ||
+        typeof data.confidence !== 'number' ||
+        !Number.isFinite(data.confidence) ||
+        data.confidence < 0 ||
+        data.confidence > 100 ||
+        !('realnessScore' in data) ||
+        typeof data.realnessScore !== 'number' ||
+        !Number.isFinite(data.realnessScore) ||
+        data.realnessScore < 0 ||
+        data.realnessScore > 100
+      ) {
+        return { error: 'Gemini returned an unsupported opinion or realness score. No image estimate was made.' };
+      }
+
+      return {
+        prediction: data.prediction,
+        confidence: data.confidence,
+        realnessScore: data.realnessScore,
+        detectedArtifacts:
+          'detectedArtifacts' in data && Array.isArray(data.detectedArtifacts)
+            ? data.detectedArtifacts.filter((artifact): artifact is string => typeof artifact === 'string')
+            : [],
+        summary: 'summary' in data && typeof data.summary === 'string' ? data.summary : undefined,
+        modelUsed: 'modelUsed' in data && typeof data.modelUsed === 'string' ? data.modelUsed : undefined
+      };
     } catch (err) {
-      console.info('Gemini forensic inspect skipped or errored:', err);
-      return null;
+      console.error('Gemini image inspection request failed:', err);
+      return {
+        error: controller.signal.aborted
+          ? 'Gemini analysis timed out after 30 seconds. Try again with a smaller image.'
+          : 'Could not reach Gemini. Check that the server is running and the API key is configured.'
+      };
+    } finally {
+      window.clearTimeout(timeoutId);
     }
   };
 
@@ -252,6 +303,7 @@ export default function App() {
   ) => {
     setIsProcessing(true);
     setDetectionResult(null);
+    setProcessingMediaType(mediaType);
     setCurrentFrameIndex(0);
     setActivePlayerFrameIndex(0);
     setTotalTargetFrames(targetFrames);
@@ -496,17 +548,16 @@ export default function App() {
           const { faceCropUrl, croppedCanvas } = cropAndNormalizeFace(canvas, bbox, 224);
           setPreviewCropUrl(faceCropUrl);
 
-          // Deep Learning Prediction
-          setProcessingStage(`Evaluating ${selectedModel.toUpperCase()} Logits & Neural Features`);
+          // Keep heuristic image cues for inspection only; they are not a trained classifier.
+          setProcessingStage('Preparing the still image for Gemini visual review');
           const artifacts = analyzeFaceArtifacts(croppedCanvas, undefined, 'image', canvas, bbox);
-          let pred = predictFrame(selectedModel, artifacts, undefined, detectionSensitivity);
 
-          // Check cryptographic container provenance and synthetic media watermark
+          // Read optional provenance markers separately; neither marker alone establishes manipulation.
           const containerProv = await detectFileContainerMetadata(file);
           const watermarkScan = detectSyntheticProvenanceWatermark(canvas);
 
-          // Perform multimodal forensic inspection via Gemini with both face crop and full frame context
-          setProcessingStage('Performing Multimodal Forensic Verification (Watermarks & Geometry)...');
+          // Request a subjective Gemini estimate. The server and browser both enforce a timeout.
+          setProcessingStage('Requesting Gemini realness score (not a validated detector)...');
           const fullFrameUrl = canvas.toDataURL('image/jpeg', 0.85);
           let watermarkZoneUrl: string | undefined = undefined;
           try {
@@ -536,114 +587,75 @@ export default function App() {
             watermarkZoneUrl
           );
 
-          // Corroborate prediction with container provenance, watermark, and Gemini multimodal analysis
-          if (containerProv.hasAiSignature) {
-            pred = {
-              prediction: 'DEEPFAKE',
-              confidence: 99.2,
-              fakeScore: 0.98,
-              realScore: 0.02
-            };
-          } else if (watermarkScan.detected) {
-            pred = {
-              prediction: 'DEEPFAKE',
-              confidence: 98.8,
-              fakeScore: 0.96,
-              realScore: 0.04
-            };
-          } else if (geminiInspection?.prediction === 'DEEPFAKE' && (geminiInspection.confidence ?? 0) >= 65) {
-            pred = {
-              prediction: 'DEEPFAKE',
-              confidence: Math.max(pred.confidence, geminiInspection.confidence || 95.0),
-              fakeScore: Math.max(pred.fakeScore, 0.92),
-              realScore: Math.min(pred.realScore, 0.08)
-            };
-          } else if (geminiInspection?.prediction === 'REAL' && (geminiInspection.confidence ?? 0) >= 65) {
-            pred = {
-              prediction: 'REAL',
-              confidence: Math.max(pred.confidence, geminiInspection.confidence || 93.0),
-              fakeScore: Math.min(pred.fakeScore, 0.14),
-              realScore: Math.max(pred.realScore, 0.86)
-            };
+          let imagePrediction: PredictionLabel = 'INCONCLUSIVE';
+          let imageConfidence = 0;
+          if (
+            geminiInspection.prediction !== undefined &&
+            geminiInspection.prediction !== 'INCONCLUSIVE' &&
+            (geminiInspection.confidence ?? 0) >= 70
+          ) {
+            imagePrediction = geminiInspection.prediction;
+            imageConfidence = geminiInspection.confidence ?? 0;
           }
-
-          const heatmapUrl = generateGradCamHeatmap(croppedCanvas, pred.fakeScore);
-          const fftSpectrumUrl = generateFFTSpectrum(croppedCanvas, pred.fakeScore);
-          const landmarksUrl = generateLandmarkMeshOverlay(pred.fakeScore, bbox);
+          const isFake = imagePrediction === 'DEEPFAKE';
+          const isReal = imagePrediction === 'REAL';
 
           const analyzedFrame: FrameAnalysis = {
             frameIndex: 1,
             timestamp: 0,
             timestampFormatted: '00:00:00',
-            prediction: pred.prediction,
-            confidence: pred.confidence,
-            fakeScore: pred.fakeScore,
-            realScore: pred.realScore,
-            faceDetected: true,
+            prediction: imagePrediction,
+            confidence: imageConfidence,
+            realnessScore: geminiInspection.realnessScore,
+            fakeScore: 0.5,
+            realScore: 0.5,
+            faceDetected: bbox.faceDetected,
             boundingBox: bbox,
             faceCropUrl,
             frameDataUrl: canvas.toDataURL('image/jpeg', 0.72),
-            heatmapDataUrl: heatmapUrl,
-            fftSpectrumDataUrl: fftSpectrumUrl,
-            landmarksDataUrl: landmarksUrl,
             artifacts
           };
 
-          const isFake = pred.prediction === 'DEEPFAKE';
           const checksum = generateFileChecksum(file.name, file.size);
-
-          const forensicInsights: string[] = [];
-          if (isFake) {
-            if (containerProv.hasAiSignature) {
-              forensicInsights.push(`Cryptographic Provenance Manifest (${containerProv.standard}): ${containerProv.rawDetails}`);
-            }
-            if (watermarkScan.detected) {
-              forensicInsights.push(`Provenance watermark verified: ${watermarkScan.label}`);
-            }
-            if (geminiInspection?.detectedArtifacts && geminiInspection.detectedArtifacts.length > 0) {
-              geminiInspection.detectedArtifacts.forEach((art) => {
-                forensicInsights.push(`Forensic finding: ${art}`);
-              });
-            }
-            if (geminiInspection?.summary) {
-              forensicInsights.push(`Expert analysis: ${geminiInspection.summary}`);
-            }
-            if (!containerProv.hasAiSignature && !watermarkScan.detected && (!geminiInspection?.detectedArtifacts || geminiInspection.detectedArtifacts.length === 0)) {
-              forensicInsights.push('Synthetic generative artifacts detected across facial boundary contours.');
-              forensicInsights.push('Diffusion over-smoothing detected: micro-pore skin texture variance is abnormally low.');
-              forensicInsights.push('Fourier frequency analysis shows periodic GAN/Diffusion upsampler lattice noise.');
-            }
-          } else {
-            forensicInsights.push('High structural coherence verified across biological facial landmarks.');
-            forensicInsights.push('Natural 2D Fourier power spectrum decay with uniform skin pore distribution.');
-            forensicInsights.push('Biological corneal specular reflections and iris geometry confirmed.');
-          }
-          forensicInsights.push(`Evaluated using transfer learning architecture: ${selectedModel.toUpperCase()} (${detectionSensitivity.toUpperCase()} sensitivity mode).`);
-
-          const lightingForensics = analyzeLightingConsistency(ctx, img.width, img.height, bbox, isFake);
-          const audioForensics = await analyzeAudioTrack(null, file.name, isFake);
+          const forensicInsights: string[] = [
+            geminiInspection.prediction === 'INCONCLUSIVE' && geminiInspection.realnessScore !== undefined
+              ? `Gemini's subjective, uncalibrated realness score is ${geminiInspection.realnessScore.toFixed(1)}%. This is not a calibrated probability or authentication.`
+              : geminiInspection.prediction
+              ? `Gemini returned a subjective, uncalibrated ${geminiInspection.prediction} visual opinion (${(geminiInspection.confidence ?? 0).toFixed(1)}%). This is not a validated deepfake detector.`
+              : `No image estimate was made: ${geminiInspection.error || 'Gemini did not return a usable score.'}`,
+            ...(geminiInspection.summary ? [geminiInspection.summary] : []),
+            ...(geminiInspection.detectedArtifacts ?? []).map(
+              (artifact) => `Gemini-reported visual cue (unverified): ${artifact}`
+            ),
+            ...(containerProv.hasAiSignature
+              ? [`A provenance marker was found (${containerProv.standard}); this marker alone does not prove manipulation.`]
+              : []),
+            ...(watermarkScan.detected
+              ? [`A possible synthetic-media watermark was noticed (${watermarkScan.label}); this is not a verdict.`]
+              : [])
+          ];
 
           const result: DetectionResult = {
             mediaType: 'image',
             fileName: file.name,
             fileSizeFormatted: `${(file.size / 1024).toFixed(1)} KB`,
             dimensions: { width: img.width, height: img.height },
-            overallPrediction: pred.prediction,
-            modelConfidence: pred.confidence,
+            overallPrediction: imagePrediction,
+            modelConfidence: imageConfidence,
             framesAnalyzed: 1,
-            realFramesCount: isFake ? 0 : 1,
-            realFramesPercentage: isFake ? 0 : 100,
+            realFramesCount: isReal ? 1 : 0,
+            realFramesPercentage: isReal ? 100 : 0,
             fakeFramesCount: isFake ? 1 : 0,
             fakeFramesPercentage: isFake ? 100 : 0,
             selectedModel,
+            predictionSource: geminiInspection.prediction ? 'gemini' : undefined,
+            predictionModel: geminiInspection.modelUsed,
             analyzedFrames: [analyzedFrame],
             executionTimeMs: Math.round(performance.now() - startTime),
             samplingInterval: 1,
             sha256Checksum: checksum,
             forensicInsights,
-            containerProvenance: containerProv,
-            audioForensics,
-            lightingForensics
+            containerProvenance: containerProv
           };
 
           setDetectionResult(result);
@@ -1500,6 +1512,7 @@ export default function App() {
                 totalFrames={totalTargetFrames}
                 currentStage={processingStage}
                 selectedModel={selectedModel}
+                mediaType={processingMediaType}
                 previewImageUrl={previewImageUrl}
                 previewCropUrl={previewCropUrl}
               />
@@ -1510,7 +1523,7 @@ export default function App() {
               <div className="space-y-8">
                 {/* For standard video/image forensics, show video player first.
                     For dual-photo collages, show ResultsDisplay (with CollageComparisonView) first! */}
-                {!detectionResult.collageComparison && (
+                {!detectionResult.collageComparison && detectionResult.mediaType === 'video' && (
                   <ForensicVideoPlayer
                     frames={detectionResult.analyzedFrames}
                     currentFrameIndex={activePlayerFrameIndex}
@@ -1538,6 +1551,8 @@ export default function App() {
                   <div ref={galleryRef}>
                     <FramesGallery
                       frames={detectionResult.analyzedFrames}
+                      mediaType={detectionResult.mediaType}
+                      isGeminiOpinion={detectionResult.predictionSource === 'gemini'}
                       activeFrameIndex={activePlayerFrameIndex}
                       onSelectFrame={(f) => {
                         setActivePlayerFrameIndex(f.frameIndex - 1);
@@ -1577,6 +1592,8 @@ export default function App() {
         <FrameDetailModal
           frame={selectedModalFrame}
           allFrames={detectionResult.analyzedFrames}
+          mediaType={detectionResult.mediaType}
+          isGeminiOpinion={detectionResult.predictionSource === 'gemini'}
           onClose={() => setSelectedModalFrame(null)}
           onNavigate={(f) => setSelectedModalFrame(f)}
         />

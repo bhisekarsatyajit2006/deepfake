@@ -1,12 +1,13 @@
 import React from 'react';
 import { Loader2, Video, ScanFace, Cpu, CheckCircle2, Terminal, Activity } from 'lucide-react';
-import { ModelArchId } from '../types';
+import { MediaType, ModelArchId } from '../types';
 
 interface ProcessingProgressProps {
   currentFrame: number;
   totalFrames: number;
   currentStage: string;
   selectedModel: ModelArchId;
+  mediaType: MediaType;
   previewImageUrl?: string;
   previewCropUrl?: string;
 }
@@ -16,6 +17,7 @@ export const ProcessingProgress: React.FC<ProcessingProgressProps> = ({
   totalFrames,
   currentStage,
   selectedModel,
+  mediaType,
   previewImageUrl,
   previewCropUrl
 }) => {
@@ -33,10 +35,12 @@ export const ProcessingProgress: React.FC<ProcessingProgressProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-xs text-rose-400 font-bold tracking-widest uppercase">
-                  ACTIVE INFERENCE PIPELINE
+                  {mediaType === 'image' ? 'GEMINI IMAGE REVIEW' : 'ACTIVE VIDEO REVIEW'}
                 </span>
                 <span className="text-neutral-600">&bull;</span>
-                <span className="text-xs text-neutral-400 uppercase">{selectedModel}</span>
+                <span className="text-xs text-neutral-400 uppercase">
+                  {mediaType === 'image' ? 'weights not loaded' : selectedModel}
+                </span>
               </div>
               <h3 className="text-base sm:text-lg font-bold text-white mt-0.5">
                 {currentStage || 'Executing multi-frame extraction...'}
@@ -46,10 +50,12 @@ export const ProcessingProgress: React.FC<ProcessingProgressProps> = ({
 
           <div className="text-right sm:border-l sm:border-neutral-800 sm:pl-5">
             <div className="text-3xl font-black text-rose-400 font-mono tracking-tight">
-              {percentage}%
+              {mediaType === 'image' ? 'WAIT' : `${percentage}%`}
             </div>
             <div className="text-xs text-neutral-400 font-mono">
-              Frame <strong className="text-white">{currentFrame}</strong> of {totalFrames}
+              {mediaType === 'image'
+                ? 'Waiting for one Gemini realness estimate'
+                : <>Frame <strong className="text-white">{currentFrame}</strong> of {totalFrames}</>}
             </div>
           </div>
         </div>
@@ -59,12 +65,16 @@ export const ProcessingProgress: React.FC<ProcessingProgressProps> = ({
           <div className="w-full h-3 bg-neutral-950 rounded-full overflow-hidden p-0.5 border border-neutral-800">
             <div
               className="h-full bg-gradient-to-r from-rose-600 via-amber-500 to-emerald-500 rounded-full transition-all duration-150 ease-out shadow-[0_0_10px_rgba(244,63,94,0.5)]"
-              style={{ width: `${percentage}%` }}
+              style={{ width: mediaType === 'image' ? '35%' : `${percentage}%` }}
             />
           </div>
           <div className="flex justify-between text-[11px] text-neutral-500">
-            <span>STAGE: cv2.VideoCapture &bull; Tensor Prep &bull; Logits Evaluation</span>
-            <span>THROUGHPUT: ~32 FPS (simulated)</span>
+            <span>
+              {mediaType === 'image'
+                ? 'STAGE: Sending still image for Gemini visual review'
+                : 'STAGE: Video decoding & exploratory frame review'}
+            </span>
+            <span>{mediaType === 'image' ? 'Not a validated detector' : 'No trained model weights loaded'}</span>
           </div>
         </div>
 
@@ -73,7 +83,7 @@ export const ProcessingProgress: React.FC<ProcessingProgressProps> = ({
           {/* Main frame preview */}
           <div className="bg-neutral-950 rounded-xl p-3 border border-neutral-800 flex flex-col items-center justify-center min-h-[190px] relative overflow-hidden">
             <div className="absolute top-2 left-2 z-10 text-[10px] uppercase font-mono tracking-wider bg-black/80 px-2 py-0.5 rounded text-neutral-300 border border-neutral-700">
-              DECODED RAW FRAME #{currentFrame}
+              {mediaType === 'image' ? 'SOURCE IMAGE' : `VIDEO FRAME #${currentFrame}`}
             </div>
             {previewImageUrl ? (
               <img
@@ -84,7 +94,9 @@ export const ProcessingProgress: React.FC<ProcessingProgressProps> = ({
             ) : (
               <div className="flex flex-col items-center gap-2 text-neutral-500">
                 <Video className="w-8 h-8 animate-pulse text-neutral-600" />
-                <span className="text-xs font-mono">Extracting Video Stream...</span>
+                <span className="text-xs font-mono">
+                  {mediaType === 'image' ? 'Decoding image...' : 'Extracting video stream...'}
+                </span>
               </div>
             )}
           </div>
@@ -92,7 +104,7 @@ export const ProcessingProgress: React.FC<ProcessingProgressProps> = ({
           {/* Detected Face Crop */}
           <div className="bg-neutral-950 rounded-xl p-3 border border-neutral-800 flex flex-col items-center justify-center min-h-[190px] relative overflow-hidden">
             <div className="absolute top-2 left-2 z-10 text-[10px] uppercase font-mono tracking-wider bg-black/80 px-2 py-0.5 rounded text-neutral-300 border border-neutral-700">
-              NORMALIZED TENSOR [224x224x3]
+              {mediaType === 'image' ? 'FACE REGION PREVIEW' : 'FACE CROP PREVIEW'}
             </div>
             {previewCropUrl ? (
               <div className="relative">
@@ -121,13 +133,19 @@ export const ProcessingProgress: React.FC<ProcessingProgressProps> = ({
             <span>INFERENCE CONSOLE LOG</span>
           </div>
           <div className="text-emerald-400">
-            [+] Stream codec: AVC/H.264 &bull; Initializing frame buffer pipeline
+            {mediaType === 'image'
+              ? '[+] Preparing image and face crop for Gemini.'
+              : '[+] Video frame extraction is exploratory; trained classifier weights are not loaded.'}
           </div>
           <div>
-            [+] Frame #{currentFrame.toString().padStart(3, '0')}: Face localized at box &bull; Normalizing RGB values [0, 1] with ImageNet std/mean
+            {mediaType === 'image'
+              ? '[+] No pixel heuristic is used to decide whether this still image is real or fake.'
+              : `[+] Extracted frame ${currentFrame} of ${totalFrames} for exploratory review.`}
           </div>
           <div className="text-sky-400">
-            [+] Forward pass: model(tensor) &rarr; Softmax logits calculated &bull; Grad-CAM backprop
+            {mediaType === 'image'
+              ? '[+] Gemini response timeout is 25 seconds; an unavailable response will not receive a made-up score.'
+              : '[+] Any displayed video prediction is prototype output, not a validated model result.'}
           </div>
         </div>
       </div>
